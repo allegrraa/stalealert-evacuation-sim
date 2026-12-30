@@ -4,6 +4,7 @@ import networkx as nx
 import pytest
 
 from stalealert import EvacuationModel, SimulationConfig
+from stalealert.agents import Occupant
 from stalealert.environment import get_exits
 
 
@@ -32,12 +33,18 @@ def test_individual_exposure_never_decreases():
         assert all(p.exposure >= old for p, old in before.items())
 
 
-def test_same_seed_gives_identical_runs():
-    first, second = EvacuationModel(), EvacuationModel()
-    assert first.run() == second.run()
-    first_history = first.datacollector.get_model_vars_dataframe()
-    second_history = second.datacollector.get_model_vars_dataframe()
-    assert first_history.equals(second_history)
+@pytest.mark.parametrize("seed", [0, 7, 42])
+def test_same_seed_gives_identical_runs(seed):
+    def run_and_record(seed: int) -> tuple:
+        model = EvacuationModel(SimulationConfig(seed=seed))
+        starts = [person.node for person in model.agents]
+        metrics = model.run()
+        # Compare each person, not only totals: different runs can share a total.
+        people = [(p.route, p.exposure, p.evacuation_step) for p in model.agents]
+        history = model.datacollector.get_model_vars_dataframe().to_dict("list")
+        return starts, metrics, people, history
+
+    assert run_and_record(seed) == run_and_record(seed)
 
 
 def test_different_seeds_change_starting_positions():
@@ -59,6 +66,55 @@ def test_metrics_match_hand_calculation():
     metrics = EvacuationModel(config, graph).run()
     assert metrics.mean_evacuation_time == 1
     assert metrics.total_exposure == pytest.approx(3.0)
+
+
+def test_lab_occupant_matches_hand_trace():
+    # Worked out by hand from the edge table and rate = 1 - distance / 10.
+    # Do not update these numbers by copying the model's output.
+    #
+    # Route: lab -4- library -5- hall_east -4- exit_east, length 13.
+    # Alternatives are longer: 14 to exit_east through hall_center, and
+    # 15 to exit_west.
+    #
+    # Distance from the hazard (lab): lab 0, library 4, hall_east 9.
+    # Exposure rate:                  lab 1.0, library 0.6, hall_east 0.1.
+    config = SimulationConfig(
+        n_occupants=1, hazard_node="lab", hazard_radius=10, max_exposure_rate=1
+    )
+    model = EvacuationModel(config)
+    person = Occupant(model, start="lab")
+    assert person.route == ["lab", "library", "hall_east", "exit_east"]
+    assert person.exposure == 0
+
+    # (node after the step, cumulative exposure after the step, evacuated?)
+    expected = [
+        ("library", 1.0, False),  # spent the step in lab
+        ("hall_east", 1.6, False),  # spent the step in library
+        ("exit_east", 1.7, True),  # spent the step in hall_east
+    ]
+    for node, exposure, evacuated in expected:
+        model.step()
+        assert person.node == node
+        assert person.exposure == pytest.approx(exposure)
+        assert person.evacuated is evacuated
+    assert person.evacuation_step == 3
+
+
+def test_run_waits_for_occupants_added_after_setup():
+    model = EvacuationModel(SimulationConfig(n_occupants=1))
+    for _ in range(3):
+        Occupant(model, start="lab")
+    metrics = model.run()
+    assert metrics.n_evacuated == metrics.n_occupants == 4
+
+
+def test_occupant_starting_at_an_exit_is_already_out():
+    model = EvacuationModel(SimulationConfig(n_occupants=1))
+    person = Occupant(model, start="exit_west")
+    model.run()
+    assert person.node == "exit_west"
+    assert person.evacuation_step == 0
+    assert person.exposure == 0
 
 
 def test_exposure_equals_sum_of_rates_along_the_route():

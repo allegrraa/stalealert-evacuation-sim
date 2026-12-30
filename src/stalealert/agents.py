@@ -24,6 +24,8 @@ class Occupant(mesa.Agent):
         self.route_index = 0  # where we are along self.route
         self.exposure = 0.0
         self.evacuation_step: int | None = None  # None means still inside
+        if start == self.route[-1]:  # already at an exit, so already out
+            self.evacuation_step = model.steps
 
     @property
     def evacuated(self) -> bool:

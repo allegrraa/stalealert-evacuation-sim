@@ -48,7 +48,7 @@ class EvacuationModel(mesa.Model):
         # Once congestion exists, order will matter and needs a deliberate rule.
         self.agents.do("step")
         self.datacollector.collect(self)
-        self.running = count_evacuated(self.agents) < self.config.n_occupants
+        self.running = count_evacuated(self.agents) < len(self.agents)
 
     def run(self) -> RunMetrics:
         """Step until everyone is out or max_steps is reached."""
